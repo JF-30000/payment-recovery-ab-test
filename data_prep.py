@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """
 data_prep.py
 ------------
@@ -8,11 +9,27 @@ Dataset source:
     https://www.kaggle.com/datasets/uciml/default-of-credit-card-clients-dataset
 
 Requires:
-    kagglehub — pip install kagglehub
-    Kaggle API credentials configured (C:\Users\<name>\.kaggle\kaggle.json)
+    kagglehub -- pip install kagglehub
+    Kaggle API credentials configured (~/.kaggle/kaggle.json)
     See: https://www.kaggle.com/docs/api#authentication
 
+Adaptation rationale:
+    The UCI dataset contains 30,000 credit card clients with 6 months of payment
+    history, balance data, and a binary default flag. We filter to clients who are
+    1 or 2 months delinquent (PAY_0 in [1, 2]), mirroring our target population:
+    members who have missed one or two payment cycles and received a billing outreach
+    message. The population was expanded from 1-month only to include 2-month
+    delinquents to achieve sufficient sample size for the power analysis
+    (alpha=0.10, MDE=+3pp, power=80%). This limitation is documented throughout.
+    The 'default_payment_next_month' flag becomes our recovery proxy:
+        0 = member resolved their balance (outreach "worked")
+        1 = member continued to default (outreach did not convert)
+
+Usage:
+    python data_prep.py
+    Outputs: data/cleaned_population.csv
 """
+
 
 import os
 import glob
@@ -34,7 +51,7 @@ def load_raw() -> pd.DataFrame:
     path = kagglehub.dataset_download("uciml/default-of-credit-card-clients-dataset")
     print(f"Dataset path: {path}")
 
-    # find the CSV in the downloaded directory
+    # Find the CSV in the downloaded directory
     csv_files = glob.glob(os.path.join(path, "*.csv"))
     if not csv_files:
         raise FileNotFoundError(f"No CSV found in downloaded dataset at: {path}")
@@ -54,7 +71,7 @@ COLUMN_MAP = {
     "EDUCATION": "education",
     "MARRIAGE": "marriage",
     "AGE": "age",
-    "PAY_0": "pay_status_sep",   # most recent month (september)
+    "PAY_0": "pay_status_sep",   # Most recent month (September)
     "PAY_2": "pay_status_aug",
     "PAY_3": "pay_status_jul",
     "PAY_4": "pay_status_jun",
@@ -129,20 +146,35 @@ def clean_categorical(df: pd.DataFrame) -> pd.DataFrame:
 
 def filter_to_delinquent_population(df: pd.DataFrame) -> pd.DataFrame:
     """
-    Isolate the 'collections population': members who are exactly 1 month
-    delinquent on their most recent statement (pay_status_sep == 1).
+    Isolate the 'collections population': members who are 1 or 2 months
+    delinquent on their most recent statement (pay_status_sep in [1, 2]).
 
-    Use case: a member has missed one payment cycle and
-    the billing team is deciding which outreach message to send.
+    Originally scoped to 1-month delinquents only. Expanded to include
+    2-month delinquents to achieve sufficient sample size for the power
+    analysis (α=0.10, MDE=+3pp, power=80% requires n=4,388 total).
+
+    LIMITATION — documented for portfolio transparency:
+    2-month delinquents represent a meaningfully different behavioral
+    segment. They have a lower baseline recovery rate and may respond
+    differently to outreach messaging. We address this by:
+        1. Adding a 'delinquency_month' flag (1 vs 2) as a covariate
+        2. Including it in stratified randomization
+        3. Reporting segmented results in the Bayesian analysis
+        4. Noting this limitation explicitly in the executive summary
 
     Excludes:
-    - Clients already 2+ months delinquent (too late for first-touch outreach)
+    - Clients 3+ months delinquent (recovery rates near zero, different intervention needed)
     - Clients with no consumption or paid-in-full status (not relevant)
     """
     n_before = len(df)
-    population = df[df["pay_status_sep"] == 1].copy()
+    population = df[df["pay_status_sep"].isin([1, 2])].copy()
     n_after = len(population)
-    print(f"\nFiltered to 1-month delinquent population: {n_after:,} of {n_before:,} records ({n_after/n_before:.1%})")
+
+    n_1month = (population["pay_status_sep"] == 1).sum()
+    n_2month = (population["pay_status_sep"] == 2).sum()
+    print(f"\nFiltered to 1-2 month delinquent population: {n_after:,} of {n_before:,} records ({n_after/n_before:.1%})")
+    print(f"  1-month delinquent: {n_1month:,} ({n_1month/n_after:.1%})")
+    print(f"  2-month delinquent: {n_2month:,} ({n_2month/n_after:.1%})")
     return population.reset_index(drop=True)
 
 
@@ -165,7 +197,7 @@ def derive_recovery_outcome(df: pd.DataFrame) -> pd.DataFrame:
 
 def run_data_prep(output_path: str = "data/cleaned_population.csv") -> pd.DataFrame:
     print("=" * 60)
-    print("DATA PREP: UCI Credit Card > Collections Population")
+    print("DATA PREP: UCI Credit Card → Collections Population")
     print("=" * 60)
 
     df = load_raw()
